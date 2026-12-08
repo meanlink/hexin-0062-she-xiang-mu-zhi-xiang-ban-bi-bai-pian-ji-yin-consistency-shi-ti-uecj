@@ -25,8 +25,13 @@ docker compose exec -T backend python -m scripts.seed_demo
 5. 09:40 发现双击，记录结果并继续使用旧组合。
 6. 09:53 复听 0.35、0.38，双击解除，签发新组合。
 
-模型提取低频、峰值、归一化峰位、尾段能量分数与尾段摆动量，标准化后用 sklearn RBF SVM，`C=4`。训练依赖三类共至少 30 条，演示为 72 条，固定历史可重算。复听要求对单片试敲值的误差不超过 0.05，也需要两片低频差在夹座门限内。
+模型对包络先按峰值归一再提取特征，因此更换拾音头后同一木片在四成到满档只改变整体电平，判分保持同类；原始峰值单独存为 `envelope_peak` 用于核对拾音电平，低频占比始终采用录入读数。特征含低频、归一化峰位、尾段能量分数与尾段摆动量，标准化后用 sklearn RBF SVM，`C=4`。训练依赖三类共至少 30 条，演示为 72 条，固定历史可重算。复听要求对单片试敲值的误差不超过 0.05，也需要两片低频差在夹座门限内。
 
-接口为 `GET /plates`、`GET /clapper-sets/{id}`、`POST /plates/{id}/strikes`、`GET /strikes/{id}`、`POST /clapper-sets/{id}/pairs`、`GET /listening-pairs/{id}` 和 `POST /listening-pairs/{id}/relisten`。
+接口为 `GET /plates`、`GET /clapper-sets/{id}`、`POST /plates/{id}/strikes`、`GET /strikes/{id}`、`POST /strikes/{id}/retry`、`GET /trial-cards/by-plate/{serial}`、`POST /clapper-sets/{id}/pairs`、`GET /listening-pairs/{id}` 和 `POST /listening-pairs/{id}/relisten`。
+
+- `POST /strikes/{id}/retry`：判分任务失败后只把原任务重新排队，复用同一条 `plate_strikes`，不新增录入。
+- `GET /trial-cards/by-plate/{serial}`：按片号回读最近一次录入的判分、判分余量、拾音电平（`envelope_peak`）、低频读数与能否配片，并给出同夹座、反手且低频差达标的候选击音。
+
+worker 默认 12 路并发（`WORKER_CONCURRENCY`），空闲轮询 50ms（`WORKER_POLL_INTERVAL`），靠 `FOR UPDATE SKIP LOCKED` 各取一条任务，满足 12 路并发录入到击音结果可回读的 95 分位不超过 600 毫秒。历史签收数据保留原判分与现用片，不回填重算。
 
 角色在 `core/access.py`、`migrations/001_core.sql` 和路由，音质分类及配片状态在 `migrations/020_strike_stand.sql` 至 `040_independent_listen.sql`、`domain/strike_svm.py`、`domain/pairing.py` 与 `domain/listening.py`。五服务为 Nginx、FastAPI、Python worker、PostgreSQL、Redis。领域实现与迁移在 `backend/domain/`、`backend/migrations/`，配置见 `.env.example`。机外部署换独立口令；重置演示用 `docker compose down -v --remove-orphans`。MIT License。

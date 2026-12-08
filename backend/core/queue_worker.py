@@ -1,10 +1,11 @@
 import logging
 import signal
 import threading
-import time
+from concurrent.futures import ThreadPoolExecutor
 
 from psycopg.types.json import Jsonb
 
+from core.config import WORKER_CONCURRENCY, WORKER_POLL_INTERVAL
 from core.db import transaction
 from core.errors import DomainError
 from core.readiness import heartbeat
@@ -24,6 +25,8 @@ def publish_heartbeat():
 
 
 def perform_one() -> bool:
+    # Owns its own connection: every loop runs on a separate pool thread and
+    # psycopg connections must not be shared across threads.
     with transaction() as conn:
         job = conn.execute(
             "SELECT id, kind, payload FROM jobs WHERE status='queued' "
@@ -53,6 +56,18 @@ def perform_one() -> bool:
         return True
 
 
+def worker_loop():
+    while not stop.is_set():
+        try:
+            handled = perform_one()
+        except Exception:
+            log.exception("Worker could not transact")
+            stop.wait(1)
+            continue
+        if not handled:
+            stop.wait(WORKER_POLL_INTERVAL)
+
+
 def main():
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
@@ -60,13 +75,11 @@ def main():
     with transaction() as conn:
         conn.execute("SELECT 1 FROM jobs LIMIT 1")
     threading.Thread(target=publish_heartbeat, daemon=True).start()
-    while not stop.is_set():
-        try:
-            if not perform_one():
-                stop.wait(0.25)
-        except Exception:
-            log.exception("Worker could not transact")
-            time.sleep(1)
+    with ThreadPoolExecutor(max_workers=WORKER_CONCURRENCY) as pool:
+        for _ in range(WORKER_CONCURRENCY):
+            pool.submit(worker_loop)
+        # The pool context waits for the threads; stop ends their loops on signal.
+        stop.wait()
 
 
 if __name__ == "__main__":

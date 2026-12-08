@@ -36,5 +36,22 @@ def execute(conn, key):
     return conn.execute(
         "UPDATE plate_strikes SET label=%s,margin=%s,envelope_peak=%s,late_energy=%s,training_count=%s "
         "WHERE id=%s RETURNING *",
-        (label,margin,peak,late,len(training),key),
+        (label, margin, peak, late, len(training), key),
     ).fetchone()
+
+
+def retry(conn, key):
+    # Re-queues an existing capture after a failed run. No plate_strikes row is
+    # inserted, so retries never create a second recording of the same strike.
+    strike = get(conn, key)
+    if strike["label"] is not None:
+        raise DomainError(409, "Only a failed or unprocessed capture can be retried")
+    job = conn.execute("SELECT * FROM jobs WHERE id=%s FOR UPDATE", (strike["job_id"],)).fetchone()
+    if job["status"] != "failed":
+        raise DomainError(409, "The capture job is not in a failed state")
+    conn.execute(
+        "UPDATE jobs SET status='queued', error=NULL, completed_at=NULL WHERE id=%s",
+        (job["id"],),
+    )
+    return get(conn, key)
+
